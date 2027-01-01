@@ -25,9 +25,9 @@ async function review(ref,path) {
 }
 
 async function pullRequest(){
-  const {number,pull_request:pr}=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
+  const number=Number(process.env.PR);
   check(Number.isSafeInteger(number),"Invalid PR number.");
-  const base=pr.base.sha, head=pr.head.sha;
+  const base=process.env.GITHUB_SHA, head=process.env.SHA;
   check([base,head].every(x=>/^[a-f0-9]{40}$/.test(x)) && str("rev-parse","HEAD")===base,"Unexpected base commit.");
   // Read the PR objects only. Never check out, import, or execute a submission.
   git("fetch","--no-tags","origin","refs/pull/"+number+"/head");
