@@ -1,27 +1,42 @@
 name: A-OS package review
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [App submitted]
+    types: [completed]
 permissions: {}
 concurrency:
-  group: package-${{ github.event.pull_request.number }}
+  group: package-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 jobs:
   scan:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     outputs:
+      number: ${{ steps.identify.outputs.number }}
       rejected: ${{ steps.policy.outcome == 'failure' || steps.antivirus.outputs.rejected == 'yes' }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
+      - id: identify
+        name: Find the matching open PR on this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" --jq ".[] | select(.state==\"open\" and .base.ref==\"main\" and .head.sha==\"$SHA\") | .number" | head -1)
+          [[ "$number" =~ ^[0-9]+$ ]]
+          echo "number=$number" >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts --no-audit
       - id: policy
+        env:
+          PR: ${{ steps.identify.outputs.number }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: node review.mjs pr
       - name: Install ClamAV and update signatures
         run: |
@@ -38,7 +53,7 @@ jobs:
           exit "$result"
   report:
     needs: scan
-    if: always() && !cancelled()
+    if: always() && !cancelled() && needs.scan.outputs.number != ''
     permissions:
       pull-requests: write
       statuses: write
@@ -47,8 +62,8 @@ jobs:
       - name: Post the review for this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ needs.scan.outputs.number }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
           RESULT: ${{ needs.scan.result }}
           REJECTED: ${{ needs.scan.outputs.rejected }}
         run: |
