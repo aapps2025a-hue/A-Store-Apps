@@ -1,0 +1,67 @@
+name: A-OS package review
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions: {}
+concurrency:
+  group: package-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      rejected: ${{ steps.policy.outcome == 'failure' || steps.antivirus.outputs.rejected == 'yes' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - run: npm ci --ignore-scripts --no-audit
+      - id: policy
+        run: node review.mjs pr
+      - name: Install ClamAV and update signatures
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clamav
+          sudo systemctl stop clamav-freshclam.service || true
+          sudo freshclam --quiet || test -s /var/lib/clamav/daily.cvd || test -s /var/lib/clamav/daily.cld
+      - id: antivirus
+        name: Scan the submitted package
+        run: |
+          result=0
+          clamscan --fail-if-cvd-older-than=3 --alert-exceeds-max=yes --no-summary "$RUNNER_TEMP/submission.app" || result=$?
+          if [ "$result" = 1 ]; then echo 'rejected=yes' >> "$GITHUB_OUTPUT"; fi
+          exit "$result"
+  report:
+    needs: scan
+    if: always() && !cancelled()
+    permissions:
+      pull-requests: write
+      statuses: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post the review for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          RESULT: ${{ needs.scan.result }}
+          REJECTED: ${{ needs.scan.outputs.rejected }}
+        run: |
+          state=error
+          message="A-OS checks were interrupted. Retry before merging."
+          if [ "$RESULT" = success ]; then
+            state=success
+            message="Package checks passed. Maintainer review required."
+          elif [ "$REJECTED" = true ]; then
+            state=failure
+            message="A-OS did not approve the package"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -f body="$message"
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state="$state" -f context="A-OS package review" -f description="$message" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null

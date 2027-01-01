@@ -1,0 +1,31 @@
+name: Publish A-Store catalog
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-catalog
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - run: npm ci --ignore-scripts --no-audit
+      - run: node review.mjs catalog
+      - name: Publish validated metadata and immutable package references
+        run: |
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config user.name 'github-actions[bot]'
+          blob=$(git hash-object -w .catalog.json)
+          tree=$(printf '100644 blob %s\tcatalog.json\n' "$blob" | git mktree)
+          parent=()
+          if git ls-remote --exit-code origin refs/heads/catalog >/dev/null; then
+            git fetch --depth=1 origin refs/heads/catalog
+            parent=(-p FETCH_HEAD)
+          fi
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m "Publish catalog for $(git rev-parse HEAD)")
+          git push origin "$commit:refs/heads/catalog"
